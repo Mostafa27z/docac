@@ -7,62 +7,18 @@ use App\Models\Course;
 use App\Models\CourseEnrollment;
 use App\Models\CoursePayment;
 use App\Models\User;
+use App\Services\StripeService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Stripe\Customer;
-use Stripe\EphemeralKey;
-use Stripe\PaymentIntent;
-use Stripe\Stripe;
-use Stripe\Webhook;
 
 class StripePaymentController extends Controller
 {
-    /**
-     * Set Stripe API key from configuration.
-     */
-    protected function setStripeKey(): void
+    protected StripeService $stripeService;
+
+    public function __construct(StripeService $stripeService)
     {
-        $secret = config('services.stripe.secret');
-        if (empty($secret)) {
-            abort(500, 'Stripe secret key is not configured.');
-        }
-        Stripe::setApiKey($secret);
-    }
-
-    /**
-     * Get or create a Stripe Customer for the authenticated user.
-     */
-    protected function getOrCreateStripeCustomer(User $user): string
-    {
-        $this->setStripeKey();
-
-        if ($user->stripe_customer_id) {
-            try {
-                $customer = Customer::retrieve($user->stripe_customer_id);
-                if (!$customer->isDeleted()) {
-                    return $customer->id;
-                }
-            } catch (\Exception $e) {
-                Log::warning('Stripe customer retrieval failed, creating fresh customer', [
-                    'user_id' => $user->id,
-                    'error' => $e->getMessage()
-                ]);
-            }
-        }
-
-        $customer = Customer::create([
-            'email' => $user->email,
-            'name' => $user->name,
-            'metadata' => [
-                'user_id' => (string) $user->id,
-                'phone' => (string) ($user->phone ?? ''),
-            ],
-        ]);
-
-        $user->update(['stripe_customer_id' => $customer->id]);
-
-        return $customer->id;
+        $this->stripeService = $stripeService;
     }
 
     /**
@@ -112,50 +68,41 @@ class StripePaymentController extends Controller
         }
 
         try {
-            $this->setStripeKey();
-
             // 4. Customer & Ephemeral Key
-            $customerId = $this->getOrCreateStripeCustomer($user);
-
-            $ephemeralKey = EphemeralKey::create(
-                ['customer' => $customerId],
-                ['stripe_version' => '2024-12-18.acacia']
-            );
+            $customerId = $this->stripeService->getOrCreateCustomer($user);
+            $ephemeralKey = $this->stripeService->createEphemeralKey($customerId);
 
             // 5. Create Payment Intent
-            $currency = strtolower(config('services.stripe.currency', 'usd'));
             $amountInCents = (int) round($price * 100);
+            $description = "DocAC Course Purchase: {$course->title} (Student: {$user->email})";
+            $metadata = [
+                'course_id' => (string) $course->id,
+                'student_id' => (string) $user->id,
+                'course_title' => $course->title,
+                'student_email' => $user->email,
+                'student_name' => $user->name,
+                'type' => 'course_purchase',
+            ];
 
-            $paymentIntent = PaymentIntent::create([
-                'amount' => $amountInCents,
-                'currency' => $currency,
-                'customer' => $customerId,
-                'automatic_payment_methods' => [
-                    'enabled' => true,
-                ],
-                'description' => "DocAC Course Purchase: {$course->title} (Student: {$user->email})",
-                'metadata' => [
-                    'course_id' => (string) $course->id,
-                    'student_id' => (string) $user->id,
-                    'course_title' => $course->title,
-                    'student_email' => $user->email,
-                    'student_name' => $user->name,
-                    'type' => 'course_purchase',
-                ],
-            ]);
+            $paymentIntent = $this->stripeService->createPaymentIntent(
+                $amountInCents,
+                $customerId,
+                $description,
+                $metadata
+            );
 
             return response()->json([
                 'success' => true,
                 'message' => 'Payment sheet parameters generated successfully.',
                 'data' => [
-                    'paymentIntentClientSecret' => $paymentIntent->client_secret,
-                    'paymentIntentId' => $paymentIntent->id,
-                    'ephemeralKeySecret' => $ephemeralKey->secret,
+                    'paymentIntentClientSecret' => $paymentIntent['client_secret'] ?? '',
+                    'paymentIntentId' => $paymentIntent['id'] ?? '',
+                    'ephemeralKeySecret' => $ephemeralKey['secret'] ?? '',
                     'customerId' => $customerId,
-                    'publishableKey' => config('services.stripe.key'),
+                    'publishableKey' => $this->stripeService->getPublishableKey(),
                     'merchantDisplayName' => config('app.name', 'DocAC Academy'),
                     'amount' => $price,
-                    'currency' => $currency,
+                    'currency' => $this->stripeService->getCurrency(),
                     'course' => [
                         'id' => $course->id,
                         'title' => $course->title,
@@ -164,7 +111,7 @@ class StripePaymentController extends Controller
                 ]
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Stripe initPaymentSheet failed', [
                 'course_id' => $course->id,
                 'student_id' => $user->id,
@@ -192,21 +139,21 @@ class StripePaymentController extends Controller
         $user = $request->user();
 
         try {
-            $this->setStripeKey();
-
-            $paymentIntent = PaymentIntent::retrieve($validated['payment_intent_id']);
+            $paymentIntent = $this->stripeService->retrievePaymentIntent($validated['payment_intent_id']);
 
             // 1. Verify Payment Status
-            if ($paymentIntent->status !== 'succeeded') {
+            $status = $paymentIntent['status'] ?? 'unknown';
+            if ($status !== 'succeeded') {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Payment has not been completed yet (status: ' . $paymentIntent->status . ').'
+                    'message' => 'Payment has not been completed yet (status: ' . $status . ').'
                 ], 400);
             }
 
             // 2. Verify Metadata Security Checks
-            $metaCourseId = $paymentIntent->metadata->course_id ?? null;
-            $metaStudentId = $paymentIntent->metadata->student_id ?? null;
+            $metadata = $paymentIntent['metadata'] ?? [];
+            $metaCourseId = $metadata['course_id'] ?? null;
+            $metaStudentId = $metadata['student_id'] ?? null;
 
             if ((string) $metaCourseId !== (string) $course->id || (string) $metaStudentId !== (string) $user->id) {
                 return response()->json([
@@ -242,16 +189,16 @@ class StripePaymentController extends Controller
                     ]);
                 }
 
-                // Check if payment record already logged for this transaction
-                $alreadyLogged = CoursePayment::where('transaction_id', $paymentIntent->id)->exists();
-                if (!$alreadyLogged) {
-                    $paymentMethod = $paymentIntent->payment_method_types[0] ?? 'stripe';
+                $transactionId = $paymentIntent['id'] ?? '';
+                $alreadyLogged = CoursePayment::where('transaction_id', $transactionId)->exists();
+                if (!$alreadyLogged && !empty($transactionId)) {
+                    $paymentMethod = $paymentIntent['payment_method_types'][0] ?? 'stripe';
                     CoursePayment::create([
                         'course_enrollment_id' => $enrollment->id,
                         'amount' => $course->price,
                         'payment_method' => $paymentMethod,
-                        'transaction_id' => $paymentIntent->id,
-                        'notes' => "Stripe in-app payment confirmed (PaymentIntent: {$paymentIntent->id})",
+                        'transaction_id' => $transactionId,
+                        'notes' => "Stripe in-app payment confirmed (PaymentIntent: {$transactionId})",
                     ]);
                 }
 
@@ -270,7 +217,7 @@ class StripePaymentController extends Controller
                 ]
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Stripe confirmPayment failed', [
                 'course_id' => $course->id,
                 'student_id' => $user->id,
@@ -294,26 +241,23 @@ class StripePaymentController extends Controller
     {
         $payload = $request->getContent();
         $sigHeader = $request->header('Stripe-Signature');
-        $webhookSecret = config('services.stripe.webhook_secret');
 
-        $event = null;
-
-        try {
-            if (!empty($webhookSecret) && !empty($sigHeader)) {
-                $event = Webhook::constructEvent($payload, $sigHeader, $webhookSecret);
-            } else {
-                $data = json_decode($payload, true);
-                $event = \Stripe\Event::constructFrom($data);
-            }
-        } catch (\Exception $e) {
-            Log::error('Stripe Webhook signature verification failed: ' . $e->getMessage());
-            return response()->json(['error' => 'Webhook error'], 400);
+        $isValid = $this->stripeService->verifyWebhookSignature($payload, $sigHeader);
+        if (!$isValid) {
+            Log::error('Stripe Webhook signature verification failed.');
+            return response()->json(['error' => 'Invalid signature'], 400);
         }
 
-        if ($event->type === 'payment_intent.succeeded') {
-            $paymentIntent = $event->data->object;
-            $courseId = $paymentIntent->metadata->course_id ?? null;
-            $studentId = $paymentIntent->metadata->student_id ?? null;
+        $event = json_decode($payload, true);
+        if (!$event || !isset($event['type'])) {
+            return response()->json(['error' => 'Invalid payload'], 400);
+        }
+
+        if ($event['type'] === 'payment_intent.succeeded') {
+            $paymentIntent = $event['data']['object'] ?? [];
+            $metadata = $paymentIntent['metadata'] ?? [];
+            $courseId = $metadata['course_id'] ?? null;
+            $studentId = $metadata['student_id'] ?? null;
 
             if ($courseId && $studentId) {
                 $course = Course::find($courseId);
@@ -346,14 +290,15 @@ class StripePaymentController extends Controller
                             ]);
                         }
 
-                        $alreadyLogged = CoursePayment::where('transaction_id', $paymentIntent->id)->exists();
-                        if (!$alreadyLogged) {
+                        $transactionId = $paymentIntent['id'] ?? '';
+                        $alreadyLogged = CoursePayment::where('transaction_id', $transactionId)->exists();
+                        if (!$alreadyLogged && !empty($transactionId)) {
                             CoursePayment::create([
                                 'course_enrollment_id' => $enrollment->id,
                                 'amount' => $course->price,
-                                'payment_method' => $paymentIntent->payment_method_types[0] ?? 'stripe',
-                                'transaction_id' => $paymentIntent->id,
-                                'notes' => "Webhook confirmed (PaymentIntent: {$paymentIntent->id})",
+                                'payment_method' => $paymentIntent['payment_method_types'][0] ?? 'stripe',
+                                'transaction_id' => $transactionId,
+                                'notes' => "Webhook confirmed (PaymentIntent: {$transactionId})",
                             ]);
                         }
                     });
