@@ -49,6 +49,7 @@ Route::prefix('admin')->middleware(['auth', 'role:admin'])->group(function () {
     Route::get('/courses', [AdminCourseController::class, 'index'])->name('admin.courses.index');
     Route::post('/courses', [AdminCourseController::class, 'store'])->name('admin.courses.store');
     Route::put('/courses/{course}', [AdminCourseController::class, 'update'])->name('admin.courses.update');
+    Route::post('/courses/{course}/allow-for-all', [AdminCourseController::class, 'allowForAll'])->name('admin.courses.allowForAll');
     Route::delete('/courses/{course}', [AdminCourseController::class, 'destroy'])->name('admin.courses.destroy');
 
     // Category & Subcategory Routes

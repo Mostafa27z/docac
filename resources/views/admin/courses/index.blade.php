@@ -150,6 +150,13 @@
                                 <i class="ph-bold ph-pencil text-sm"></i>
                                 تعديل
                             </button>
+                            <form action="{{ route('admin.courses.allowForAll', $course->id) }}" method="POST" onsubmit="return confirm('هل أنت متأكد من تفعيل هذا الكورس لجميع الطلاب المسجلين؟')" class="inline">
+                                @csrf
+                                <button type="submit" class="inline-flex items-center gap-1.5 bg-emerald-600/10 hover:bg-emerald-600 text-emerald-700 hover:text-white text-xs font-semibold px-3 py-1.5 rounded-xl transition-all">
+                                    <i class="ph-bold ph-users-three text-sm"></i>
+                                    Allow for All
+                                </button>
+                            </form>
                             <form action="{{ route('admin.courses.destroy', $course->id) }}" method="POST" onsubmit="return confirm('هل أنت متأكد من حذف هذا الكورس؟')" class="inline">
                                 @csrf
                                 @method('DELETE')

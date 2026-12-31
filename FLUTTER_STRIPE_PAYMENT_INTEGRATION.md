@@ -131,13 +131,33 @@ flutter pub get
    }
    ```
 
-2. **Set Theme**:
-   In `android/app/src/main/res/values/styles.xml`, ensure your theme uses a Material Components theme (required by Stripe):
-   ```xml
-   <style name="NormalTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-       <item name="android:windowBackground">?android:colorBackground</item>
-   </style>
-   ```
+2. **Set Theme in BOTH `values` and `values-night`**:
+   Stripe on Android **requires** `NormalTheme` (and `LaunchTheme` if applicable) to inherit from `Theme.MaterialComponents` or `Theme.AppCompat` in **both** light and dark theme files:
+   * **`android/app/src/main/res/values/styles.xml`**:
+     ```xml
+     <?xml version="1.0" encoding="utf-8"?>
+     <resources>
+         <style name="LaunchTheme" parent="Theme.AppCompat.Light.NoActionBar">
+             <item name="android:windowBackground">@drawable/launch_background</item>
+         </style>
+         <style name="NormalTheme" parent="Theme.MaterialComponents">
+             <item name="android:windowBackground">?android:colorBackground</item>
+         </style>
+     </resources>
+     ```
+   * **`android/app/src/main/res/values-night/styles.xml`**:
+     ```xml
+     <?xml version="1.0" encoding="utf-8"?>
+     <resources>
+         <style name="LaunchTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+             <item name="android:windowBackground">@drawable/launch_background</item>
+         </style>
+         <style name="NormalTheme" parent="Theme.MaterialComponents">
+             <item name="android:windowBackground">?android:colorBackground</item>
+         </style>
+     </resources>
+     ```
+   * *(Note: After editing Android native XML / Kotlin files, you must **completely stop** the app and re-run `flutter run` — hot reload/restart will not apply native theme changes).*
 
 3. **Enable Google Pay (Optional)**:
    In `android/app/src/main/AndroidManifest.xml` inside `<application>`:

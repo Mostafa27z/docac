@@ -4,12 +4,14 @@ namespace App\Http\Controllers\Web\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Course;
+use App\Models\CourseEnrollment;
 use App\Models\User;
 use App\Models\Category;
 use App\Models\Subcategory;
 use App\Models\ChildSubcategory;
 use App\Services\BunnyStorageService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class AdminCourseController extends Controller
@@ -127,6 +129,66 @@ class AdminCourseController extends Controller
         $course->update($updateData);
 
         return redirect()->back()->with('success', 'تم تحديث بيانات الكورس والمحاضر والتصنيفات بنجاح.');
+    }
+
+    public function allowForAll(Course $course)
+    {
+        $now = now();
+        $price = $course->price ?? 0.00;
+        $newCount = 0;
+        $reactivatedCount = 0;
+
+        DB::transaction(function () use ($course, $now, $price, &$newCount, &$reactivatedCount) {
+            // 1. Reactivate any existing non-active enrollments in a single query
+            $reactivatedCount = CourseEnrollment::where('course_id', $course->id)
+                ->where('status', '!=', 'active')
+                ->whereHas('student', function ($query) {
+                    $query->where('role', 'student');
+                })
+                ->update([
+                    'status' => 'active',
+                    'payment_status' => 'fully_paid',
+                    'paid_amount' => $price,
+                    'updated_at' => $now,
+                ]);
+
+            // 2. Bulk insert missing student enrollments in chunks of 500
+            User::where('role', 'student')
+                ->whereDoesntHave('enrollments', function ($query) use ($course) {
+                    $query->where('course_id', $course->id);
+                })
+                ->select('id')
+                ->chunkById(500, function ($students) use ($course, $now, $price, &$newCount) {
+                    $rows = [];
+                    foreach ($students as $student) {
+                        $rows[] = [
+                            'course_id' => $course->id,
+                            'student_id' => $student->id,
+                            'status' => 'active',
+                            'total_price' => $price,
+                            'paid_amount' => $price,
+                            'payment_status' => 'fully_paid',
+                            'progress_percentage' => 0.00,
+                            'enrolled_at' => $now,
+                            'created_at' => $now,
+                            'updated_at' => $now,
+                        ];
+                    }
+
+                    if (!empty($rows)) {
+                        CourseEnrollment::insert($rows);
+                        $newCount += count($rows);
+                    }
+                });
+        });
+
+        $message = "تم تفعيل الاشتراك للجميع في كورس ({$course->title}): إضافة {$newCount} طالب جديد";
+        if ($reactivatedCount > 0) {
+            $message .= " وإعادة تنشيط {$reactivatedCount} اشتراك سابق";
+        }
+        $message .= '.';
+
+        return redirect()->back()->with('success', $message);
     }
 
     public function destroy(Course $course)
