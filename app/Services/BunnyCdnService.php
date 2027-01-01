@@ -88,7 +88,7 @@ class BunnyCdnService
 
         if ($this->isYouTubeUrl($videoUrl) || preg_match('/^[a-zA-Z0-9_-]{11}$/', $videoUrl)) {
             $embed = $this->getYouTubeEmbedUrl($videoUrl);
-            return $embed ? "{$embed}?autoplay=0&rel=0" : $videoUrl;
+            return $embed ? "{$embed}?autoplay=0&rel=0&playsinline=1&enablejsapi=1" : $videoUrl;
         }
 
         if ($this->isBunnyStreamGuid($videoUrl)) {
