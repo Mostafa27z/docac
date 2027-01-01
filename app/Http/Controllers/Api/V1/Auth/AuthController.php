@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1\Auth;
 
 use App\Http\Controllers\Controller;
+use App\Models\DeviceToken;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -198,9 +199,10 @@ class AuthController extends Controller
             'platform' => 'nullable|in:ios,android',
         ]);
 
-        $request->user()->deviceTokens()->updateOrCreate(
+        DeviceToken::updateOrCreate(
             ['token' => $validated['token']],
             [
+                'user_id' => $request->user()->id,
                 'platform' => $validated['platform'] ?? 'android',
                 'last_used_at' => now(),
             ]
